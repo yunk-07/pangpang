@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:vibration/vibration.dart';
 import '../data/card_data.dart';
+import '../data/character_data.dart';
 import '../data/cyber_hp_bar_painter.dart';
 import '../utils/page_transitions.dart';
 import 'end_page.dart';
@@ -62,6 +63,7 @@ class Ball {
   double vx;
   double vy;
   bool active;
+  bool hasExtraDamage;
 
   Ball({
     required this.x,
@@ -69,6 +71,7 @@ class Ball {
     required this.vx,
     required this.vy,
     this.active = true,
+    this.hasExtraDamage = false,
   });
 }
 
@@ -76,8 +79,9 @@ class Trail {
   double x;
   double y;
   double life;
+  bool isFireTrail;
 
-  Trail(this.x, this.y) : life = 1;
+  Trail(this.x, this.y, {this.isFireTrail = false}) : life = 1;
 
   void update() {
     life -= 0.05;
@@ -85,7 +89,9 @@ class Trail {
 }
 
 class GamePage extends StatefulWidget {
-  const GamePage({super.key});
+  final CharacterData character;
+
+  const GamePage({super.key, required this.character});
 
   @override
   State<GamePage> createState() => _GamePageState();
@@ -103,15 +109,30 @@ class _GamePageState extends State<GamePage>
 
   static const double maxPaddleWidth = 120;
   static const double minPaddleWidth = 40;
+  static const int defaultHealth = 100;
   double get paddleWidth =>
-      minPaddleWidth + (playerHealth / 100) * (maxPaddleWidth - minPaddleWidth);
+      minPaddleWidth +
+      (playerHealth / defaultHealth) * (maxPaddleWidth - minPaddleWidth);
   double get aiPaddleWidth =>
-      minPaddleWidth + (enemyHealth / 100) * (maxPaddleWidth - minPaddleWidth);
+      minPaddleWidth +
+      (enemyHealth / defaultHealth) * (maxPaddleWidth - minPaddleWidth);
 
   int playerHealth = 100;
   int enemyHealth = 100;
   int energy = 0;
-  static const int maxEnergy = 100;
+  int maxEnergyValue = 100;
+
+  double stamina = 100;
+  double maxStaminaValue = 100;
+  double basePlayerSpeed = 100;
+  double staminaRecoveryRateValue = 0.167;
+  double staminaRecoveryDelayValue = 60;
+  double staminaCostPerMoveValue = 0.5;
+  double speedMultiplier = 1.0;
+  bool isMoving = false;
+  int lastMoveTime = 0;
+  double targetPaddleX = 0;
+  int staminaRecoveryStartTime = 0;
 
   bool started = false;
 
@@ -127,9 +148,9 @@ class _GamePageState extends State<GamePage>
 
   bool playerHit = false;
   bool enemyHit = false;
+  int lastHitTime = 0;
   bool isPaused = false;
   List<CardData> availableCards = [];
-  int extraDamage = 0;
   int extraBalls = 0;
   double ballSpeedMultiplier = 1.0;
   bool hasShield = false;
@@ -155,13 +176,21 @@ class _GamePageState extends State<GamePage>
     size = MediaQuery.of(context).size;
 
     paddleX = size.width / 2 - paddleWidth / 2;
+    targetPaddleX = paddleX;
     aiX = size.width / 2 - aiPaddleWidth / 2;
 
     resetBall();
 
-    playerHealth = 100;
-    enemyHealth = 100;
+    playerHealth = widget.character.maxHealth;
+    enemyHealth = widget.character.maxHealth;
     energy = 0;
+    maxEnergyValue = widget.character.maxEnergy;
+    stamina = widget.character.maxStamina;
+    maxStaminaValue = widget.character.maxStamina;
+    basePlayerSpeed = widget.character.moveSpeed;
+    staminaRecoveryRateValue = widget.character.staminaRecoveryRate;
+    staminaRecoveryDelayValue = 60;
+    staminaCostPerMoveValue = widget.character.staminaCostPerMove;
 
     started = true;
 
@@ -206,7 +235,9 @@ class _GamePageState extends State<GamePage>
   void applyCardEffect(CardData card) {
     switch (card.type) {
       case CardType.increaseDamage:
-        extraDamage += 5;
+        for (var ball in balls) {
+          ball.hasExtraDamage = true;
+        }
         break;
       case CardType.moreBalls:
         extraBalls += 1;
@@ -226,6 +257,9 @@ class _GamePageState extends State<GamePage>
       case CardType.shield:
         hasShield = true;
         break;
+      case CardType.increasePlayerSpeed:
+        speedMultiplier += 0.3;
+        break;
     }
 
     energy = 0;
@@ -243,7 +277,15 @@ class _GamePageState extends State<GamePage>
     final vx =
         (5 + random.nextDouble() * 3) * (random.nextBool() ? 1 : -1) * speed;
     final vy = (baseAngle + angleOffset * 10).clamp(-12.0, 12.0);
-    balls.add(Ball(x: firstBall.x, y: firstBall.y, vx: vx, vy: vy));
+    balls.add(
+      Ball(
+        x: firstBall.x,
+        y: firstBall.y,
+        vx: vx,
+        vy: vy,
+        hasExtraDamage: firstBall.hasExtraDamage,
+      ),
+    );
   }
 
   void _applySpeedToBalls() {
@@ -361,15 +403,34 @@ class _GamePageState extends State<GamePage>
     if (!started) return;
 
     uiPulse += 0.05;
+
+    int hitCheckTime = DateTime.now().millisecondsSinceEpoch;
+    if (hitCheckTime - lastHitTime > 200) {
+      playerHit = false;
+      enemyHit = false;
+    }
+
     energyTick++;
     if (energyTick >= 60) {
       energyTick = 0;
       energy += 1;
-      if (energy >= maxEnergy) {
-        energy = maxEnergy;
+      if (energy >= maxEnergyValue) {
+        energy = maxEnergyValue;
         showCardSelection();
       }
     }
+
+    int currentTime = DateTime.now().millisecondsSinceEpoch;
+    if (currentTime - lastMoveTime > 200) {
+      isMoving = false;
+    }
+
+    if (!isMoving && currentTime - lastMoveTime > staminaRecoveryDelayValue) {
+      stamina += staminaRecoveryRateValue;
+    }
+    stamina = stamina.clamp(0, maxStaminaValue);
+
+    updatePaddlePosition();
 
     for (var ball in balls) {
       if (!ball.active) continue;
@@ -377,7 +438,7 @@ class _GamePageState extends State<GamePage>
       ball.x += ball.vx;
       ball.y += ball.vy;
 
-      trails.add(Trail(ball.x, ball.y));
+      trails.add(Trail(ball.x, ball.y, isFireTrail: ball.hasExtraDamage));
 
       if (ball.x <= 0 || ball.x >= size.width - 20) {
         ball.vx *= -1;
@@ -385,9 +446,12 @@ class _GamePageState extends State<GamePage>
         vibrate(10);
       }
 
-      if (ball.y <= 80 &&
-          ball.x >= aiX &&
-          ball.x <= aiX + aiPaddleWidth &&
+      double aiPaddleTop = 80;
+      double aiPaddleBottom = aiPaddleTop + 18;
+      if (ball.y <= aiPaddleBottom &&
+          ball.y >= aiPaddleTop - 10 &&
+          ball.x >= aiX - 10 &&
+          ball.x <= aiX + aiPaddleWidth + 10 &&
           ball.vy < 0) {
         double hit = (ball.x - aiX) / aiPaddleWidth - 0.5;
         ball.vx = hit * 12;
@@ -397,9 +461,12 @@ class _GamePageState extends State<GamePage>
         vibrate(15);
       }
 
-      if (ball.y >= size.height - 120 &&
-          ball.x >= paddleX &&
-          ball.x <= paddleX + paddleWidth &&
+      double playerPaddleTop = size.height - 18 - 60;
+      double playerPaddleBottom = size.height - 60;
+      if (ball.y >= playerPaddleTop - 10 &&
+          ball.y <= playerPaddleBottom + 10 &&
+          ball.x >= paddleX - 10 &&
+          ball.x <= paddleX + paddleWidth + 10 &&
           ball.vy > 0) {
         double hit = (ball.x - paddleX) / paddleWidth - 0.5;
         ball.vx = hit * 12;
@@ -407,8 +474,8 @@ class _GamePageState extends State<GamePage>
         spawnParticles(ball.x, ball.y, Colors.pinkAccent);
         spawnFloatText(ball.x, ball.y + 20, '+10', const Color(0xFFFF00FF));
         energy += 10;
-        if (energy >= maxEnergy) {
-          energy = maxEnergy;
+        if (energy >= maxEnergyValue) {
+          energy = maxEnergyValue;
           showCardSelection();
         }
         vibrate(20);
@@ -428,28 +495,39 @@ class _GamePageState extends State<GamePage>
           vibrate(30);
           energy += 10;
         } else {
-          playerHealth -= 10;
+          int damage = 10;
+          if (ball.hasExtraDamage) {
+            damage += 5;
+            ball.hasExtraDamage = false;
+          }
+          playerHealth -= damage;
           playerHit = true;
+          lastHitTime = DateTime.now().millisecondsSinceEpoch;
           spawnHitEffect(ball.x, size.height - 50);
-          spawnFloatText(ball.x, size.height - 80, '-10', Colors.red);
+          spawnFloatText(ball.x, size.height - 80, '-$damage', Colors.red);
           vibrate(50);
           energy += 10;
         }
-        if (energy >= maxEnergy) {
-          energy = maxEnergy;
+        if (energy >= maxEnergyValue) {
+          energy = maxEnergyValue;
           showCardSelection();
         }
       }
 
       if (ball.y < 0) {
-        int damage = 10 + extraDamage;
+        int damage = 10;
+        if (ball.hasExtraDamage) {
+          damage += 5;
+          ball.hasExtraDamage = false;
+        }
         enemyHealth -= damage;
         enemyHit = true;
+        lastHitTime = DateTime.now().millisecondsSinceEpoch;
         spawnHitEffect(ball.x, 80);
         spawnFloatText(ball.x, 100, '-$damage', Colors.orange);
         energy += 20;
-        if (energy >= maxEnergy) {
-          energy = maxEnergy;
+        if (energy >= maxEnergyValue) {
+          energy = maxEnergyValue;
           showCardSelection();
         }
         vibrate(50);
@@ -508,8 +586,54 @@ class _GamePageState extends State<GamePage>
     setState(() {});
   }
 
-  void movePaddle(double dx) {
-    paddleX += dx;
+  void movePaddleTo(double x) {
+    targetPaddleX = x - paddleWidth / 2;
+    targetPaddleX = targetPaddleX.clamp(0, size.width - paddleWidth);
+    isMoving = true;
+    lastMoveTime = DateTime.now().millisecondsSinceEpoch;
+  }
+
+  double getCurrentPlayerSpeed() {
+    double staminaRatio = maxStaminaValue > 0 ? stamina / maxStaminaValue : 1.0;
+
+    double speedPercent;
+    if (staminaRatio >= 0.8) {
+      speedPercent = 1.0;
+    } else if (staminaRatio >= 0.5) {
+      speedPercent = 0.8;
+    } else if (staminaRatio >= 0.3) {
+      speedPercent = 0.6;
+    } else if (staminaRatio >= 0.1) {
+      speedPercent = 0.3;
+    } else {
+      speedPercent = 0.1;
+    }
+
+    return basePlayerSpeed * speedMultiplier * speedPercent;
+  }
+
+  void updatePaddlePosition() {
+    double currentSpeed = getCurrentPlayerSpeed();
+    double prevPaddleX = paddleX;
+    double diff = targetPaddleX - paddleX;
+    double staminaRatio = maxStaminaValue > 0 ? stamina / maxStaminaValue : 1.0;
+
+    if (diff.abs() > 1) {
+      if (staminaRatio >= 0.8) {
+        paddleX = targetPaddleX;
+      } else {
+        paddleX += diff.sign * currentSpeed * 0.016;
+      }
+
+      double actualMoveDistance = (paddleX - prevPaddleX).abs();
+      if (actualMoveDistance > 1 && stamina > 0) {
+        stamina -= actualMoveDistance * staminaCostPerMoveValue / 10;
+        stamina = stamina.clamp(0, maxStaminaValue);
+      }
+
+      isMoving = true;
+      lastMoveTime = DateTime.now().millisecondsSinceEpoch;
+    }
     paddleX = paddleX.clamp(0, size.width - paddleWidth);
   }
 
@@ -547,9 +671,27 @@ class _GamePageState extends State<GamePage>
       child: RepaintBoundary(
         child: CyberEnergyBar(
           currentEnergy: energy,
-          maxEnergy: maxEnergy,
+          maxEnergy: maxEnergyValue,
           width: 20,
           height: 300,
+        ),
+      ),
+    );
+  }
+
+  Widget staminaBar() {
+    return Positioned(
+      left: 20,
+      top: size.height - 70,
+      child: RepaintBoundary(
+        child: CyberHpBar(
+          currentHp: stamina.toInt(),
+          maxHp: maxStaminaValue.toInt(),
+          barColor: Colors.green,
+          isMonster: false,
+          isLowHp: stamina < 20,
+          width: 180,
+          height: 12,
         ),
       ),
     );
@@ -600,24 +742,11 @@ class _GamePageState extends State<GamePage>
   Widget build(BuildContext context) {
     size = MediaQuery.of(context).size;
 
-    if (!playerHit && !enemyHit) {
-      playerHit = false;
-      enemyHit = false;
-    } else {
-      Future.delayed(const Duration(milliseconds: 200), () {
-        if (mounted) {
-          setState(() {
-            playerHit = false;
-            enemyHit = false;
-          });
-        }
-      });
-    }
-
     return Scaffold(
       backgroundColor: Colors.black,
       body: GestureDetector(
-        onPanUpdate: (d) => movePaddle(d.delta.dx),
+        onPanUpdate: (d) => movePaddleTo(d.localPosition.dx),
+        onPanEnd: (d) => targetPaddleX = paddleX,
         child: Stack(
           children: [
             Container(
@@ -689,32 +818,37 @@ class _GamePageState extends State<GamePage>
             }),
 
             ...trails.map((t) {
+              final trailColor =
+                  t.isFireTrail
+                      ? Color.lerp(Colors.orange, Colors.red, t.life)!
+                      : Colors.cyanAccent;
               return Positioned(
                 left: t.x,
                 top: t.y,
                 child: Opacity(
                   opacity: t.life.clamp(0.0, 1.0),
                   child: Container(
-                    width: 12,
-                    height: 12,
+                    width: t.isFireTrail ? 16 : 12,
+                    height: t.isFireTrail ? 16 : 12,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color:
-                          Color.lerp(
-                            Colors.cyanAccent,
-                            Colors.transparent,
-                            0.2,
-                          )!,
+                      color: Color.lerp(trailColor, Colors.transparent, 0.2)!,
                       boxShadow: [
                         BoxShadow(
                           color:
-                              Color.lerp(
-                                Colors.cyanAccent,
-                                Colors.transparent,
-                                1.0 - t.life.clamp(0.0, 1.0),
-                              )!,
-                          blurRadius: 10,
-                          spreadRadius: 2,
+                              t.isFireTrail
+                                  ? Color.lerp(
+                                    Colors.orange,
+                                    Colors.transparent,
+                                    1.0 - t.life.clamp(0.0, 1.0),
+                                  )!
+                                  : Color.lerp(
+                                    Colors.cyanAccent,
+                                    Colors.transparent,
+                                    1.0 - t.life.clamp(0.0, 1.0),
+                                  )!,
+                          blurRadius: t.isFireTrail ? 15 : 10,
+                          spreadRadius: t.isFireTrail ? 4 : 2,
                         ),
                       ],
                     ),
@@ -834,6 +968,8 @@ class _GamePageState extends State<GamePage>
             ),
 
             energyBar(),
+
+            staminaBar(),
 
             cardSelectionOverlay(),
           ],

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'game_page.dart';
+import 'character_select_page.dart';
 import '../utils/page_transitions.dart';
 
 class StartPage extends StatefulWidget {
@@ -117,7 +117,7 @@ class _StartPageState extends State<StartPage>
                 onPressed: () {
                   Navigator.push(
                     context,
-                    DoorPageRoute(page: const GamePage()),
+                    DoorPageRoute(page: const CharacterSelectPage()),
                   );
                 },
                 style: ElevatedButton.styleFrom(

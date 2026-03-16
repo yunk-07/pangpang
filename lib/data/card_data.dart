@@ -7,6 +7,7 @@ enum CardType {
   healPlayer,
   slowBall,
   shield,
+  increasePlayerSpeed,
 }
 
 class CardData {
@@ -76,6 +77,14 @@ class CardDataList {
       icon: Icons.shield,
       color: Colors.cyan,
       type: CardType.shield,
+    ),
+    CardData(
+      id: 'increase_player_speed',
+      name: '加速',
+      description: '提升移动速度',
+      icon: Icons.directions_run,
+      color: Colors.yellow,
+      type: CardType.increasePlayerSpeed,
     ),
   ];
 
